@@ -77,6 +77,22 @@ class DatabaseManager:
                     duration_seconds REAL
                 )
             """)
+
+            # Create table for tracking search queries (for query suggestions)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS search_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    query TEXT NOT NULL,
+                    searched_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    result_count INTEGER DEFAULT 0
+                )
+            """)
+
+            # Create index on query for faster lookups
+            conn.execute("""
+                CREATE INDEX IF NOT EXISTS idx_search_history_query
+                ON search_history(query)
+            """)
     
     def insert_conversation(self, conversation_id: str, title: str, 
                           messages: List[Tuple[str, str, datetime]]) -> int:
@@ -230,3 +246,70 @@ class DatabaseManager:
             conn.execute("VACUUM")
             conn.execute("ANALYZE")
             logger.info("Database optimized")
+
+    def record_search_query(self, query: str, result_count: int = 0):
+        """
+        Record a search query for tracking frequency.
+
+        Args:
+            query: The search query string
+            result_count: Number of results returned by the search
+        """
+        # Normalize the query (lowercase, strip whitespace)
+        normalized_query = query.strip().lower()
+        if not normalized_query:
+            return
+
+        with self.get_connection() as conn:
+            conn.execute("""
+                INSERT INTO search_history (query, result_count)
+                VALUES (?, ?)
+            """, (normalized_query, result_count))
+
+    def get_frequent_queries(self, limit: int = 10) -> List[str]:
+        """
+        Get the most frequently searched queries.
+
+        Args:
+            limit: Maximum number of queries to return
+
+        Returns:
+            List of popular search queries
+        """
+        with self.get_connection() as conn:
+            results = conn.execute("""
+                SELECT query, COUNT(*) as frequency
+                FROM search_history
+                GROUP BY query
+                ORDER BY frequency DESC, MAX(searched_at) DESC
+                LIMIT ?
+            """, (limit,)).fetchall()
+
+            return [row['query'] for row in results]
+
+    def get_matching_queries(self, partial_query: str, limit: int = 5) -> List[str]:
+        """
+        Get frequently searched queries that match a partial input.
+
+        Args:
+            partial_query: Partial query string to match against
+            limit: Maximum number of suggestions to return
+
+        Returns:
+            List of matching popular queries
+        """
+        normalized = partial_query.strip().lower()
+        if not normalized:
+            return []
+
+        with self.get_connection() as conn:
+            results = conn.execute("""
+                SELECT query, COUNT(*) as frequency
+                FROM search_history
+                WHERE query LIKE ?
+                GROUP BY query
+                ORDER BY frequency DESC, MAX(searched_at) DESC
+                LIMIT ?
+            """, (f'{normalized}%', limit)).fetchall()
+
+            return [row['query'] for row in results]
