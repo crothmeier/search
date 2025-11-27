@@ -36,10 +36,17 @@ class SearchEngine:
         try:
             # Execute search
             results = self.db.search_conversations(processed_query, limit, offset)
-            
+
             # Count total results for pagination
             total_count = self._count_results(processed_query)
-            
+
+            # Record the search query for frequency tracking (only on first page)
+            if offset == 0:
+                try:
+                    self.db.record_search_query(query, total_count)
+                except Exception as e:
+                    logger.warning(f"Failed to record search query: {e}")
+
             return {
                 'query': query,
                 'processed_query': processed_query,
@@ -109,23 +116,34 @@ class SearchEngine:
     def suggest_queries(self, partial_query: str) -> List[str]:
         """
         Suggest queries based on partial input.
-        
-        This is a simple implementation that could be enhanced with:
-        - Frequent query tracking
+
+        Combines:
+        - Frequent query tracking (from search history)
         - Autocomplete from conversation titles
-        - Smart suggestions based on content
         """
         suggestions = []
-        
-        # Get recent conversation titles that match
+        seen = set()
+
+        # Get matching frequent queries from search history
+        frequent_matches = self.db.get_matching_queries(partial_query, limit=5)
+        for query in frequent_matches:
+            if query not in seen:
+                suggestions.append(query)
+                seen.add(query)
+
+        # Get matching conversation titles
         with self.db.get_connection() as conn:
             titles = conn.execute("""
-                SELECT DISTINCT title 
-                FROM metadata 
-                WHERE title LIKE ? 
+                SELECT DISTINCT title
+                FROM metadata
+                WHERE title LIKE ?
                 LIMIT 5
             """, (f'%{partial_query}%',)).fetchall()
-            
-            suggestions.extend([t['title'] for t in titles])
-        
-        return suggestions
+
+            for t in titles:
+                title = t['title']
+                if title and title.lower() not in seen:
+                    suggestions.append(title)
+                    seen.add(title.lower())
+
+        return suggestions[:10]  # Cap at 10 suggestions
